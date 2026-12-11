@@ -20,6 +20,15 @@ h1{font-size:26px;margin:0;flex:1}
 .cb{border:none;border-radius:12px;padding:12px 18px;font-weight:800;font-size:17px;cursor:pointer;color:#fff}
 .cb.go{background:var(--teal)}.cb.pa{background:#6a55d8}.cb.sp{background:var(--red)}
 .ctl.running{border-color:var(--teal);background:var(--teal-l)}.ctl.paused{border-color:#6a55d8;background:#efebff}.ctl.stopped{background:#eef2f8}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin-bottom:12px}
+.tab{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 16px;border-radius:14px;border:2px solid var(--line);background:var(--card);cursor:pointer;color:var(--ink);font-size:17px}
+.tab small{font-size:12px;color:var(--muted)}.tab.on{border-color:var(--ink);background:var(--ink);color:#fff}.tab.on small{color:#c9d2e3}
+.tab.all{border-style:dashed}
+.tb-aw{position:absolute;top:-8px;right:-6px;background:var(--red);color:#fff;font-style:normal;font-size:12px;font-weight:800;border-radius:999px;padding:1px 7px}
+.tabsrow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin-bottom:12px}.tabsrow .tabs{margin:0;flex:1}
+.addcls{display:flex;gap:6px;align-items:center}
+.addcls input{width:170px;padding:8px 10px;border:1.5px solid var(--line);border-radius:10px}
+.addcls button{padding:8px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--card);cursor:pointer;font-weight:700}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
 .kpi b{display:block;font-size:34px;line-height:1.1}
@@ -83,7 +92,10 @@ const NBN=[["topic","тема"],["l1","def 1"],["l2","def 2"],["l3","def 3"],["l
 const LV=[["l1","1 Що таке"],["l2","2 Анатомія"],["l3","3 Класи"],["l4","4 Ієрархія"],["l5","5 Інтервали"],["l6","6 Читабельність"],["l7","7 Бос"]];
 let ALERTS=[], SOUND=true, actx=null;
 try{SOUND=localStorage.getItem("tsound")!=="0"}catch(e){}
-let LESSON={state:"waiting"}, SKEW=0, PIN="", ST={}, CLS="", armed=null, es=null;
+let LESSON={state:"waiting"}, META={classes:[],lessons:{}}, SKEW=0, PIN="", ST={}, CLS="", armed=null, es=null;
+try{CLS=localStorage.getItem("tcls")||""}catch(e){}
+const LS=c=>META.lessons[c]||{state:"waiting"};
+const ICON={waiting:"⏳",running:"🟢",paused:"⏸️",stopped:"🏁"};
 const app=document.getElementById("app");
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 try{PIN=sessionStorage.getItem("tpin")||""}catch(e){}
@@ -97,7 +109,7 @@ function login(msg){
 function start(){
   fetch("/api/teacher/students?pin="+encodeURIComponent(PIN)).then(r=>{ if(r.status===401)throw 0; return r.json(); }).then(j=>{
     try{sessionStorage.setItem("tpin",PIN)}catch(e){}
-    ST={}; j.students.forEach(s=>ST[s.id]=s); setLesson(j.lesson); shell(); render(); renderCtl(); stream();
+    ST={}; j.students.forEach(s=>ST[s.id]=s); setMeta(j); shell(); render(); renderCtl(); stream();
   }).catch(()=>login(PIN?"Невірний PIN або сервер недоступний":""));
 }
 function stream(){
@@ -105,61 +117,80 @@ function stream(){
   es=new EventSource("/api/teacher/stream?pin="+encodeURIComponent(PIN));
   es.addEventListener("all",e=>{ ST={}; JSON.parse(e.data).forEach(s=>ST[s.id]=s); render(); });
   es.addEventListener("student",e=>{ const s=JSON.parse(e.data); ST[s.id]=s; render(s.id); });
-  es.addEventListener("lesson",e=>{ setLesson(JSON.parse(e.data)); renderCtl(); });
+  es.addEventListener("meta",e=>{ setMeta(JSON.parse(e.data)); renderCtl(); render(); });
   es.addEventListener("alert",e=>onAlert(JSON.parse(e.data)));
   es.addEventListener("remove",e=>{ delete ST[JSON.parse(e.data).id]; render(); });
   es.onopen=()=>setLive(true); es.onerror=()=>setLive(false);
 }
 function setLive(ok){ const l=document.getElementById("live"); if(l)l.textContent=ok?"🟢 Оновлюється наживо":"🟠 Перепідключення…"; }
 function shell(){
-  app.innerHTML=`<div class="wrap"><header><h1>📋 Прогрес класу · «Типографіка»</h1><span class="live" id="live">…</span></header>
+  app.innerHTML=`<div class="wrap"><header><h1>📋 Прогрес · «Типографіка» <span id="hcls"></span></h1><span class="live" id="live">…</span></header>
+  <div class="tabsrow"><div class="tabs" id="tabs"></div><span class="addcls"><input id="ncls" maxlength="12" placeholder="Новий клас, напр. 8-В"><button id="addc">＋ Додати клас</button></span></div>
   <div class="ctl" id="ctl"></div>
   <div class="alerts"><span class="ttl">🔔 Сповіщення</span><ul id="al"><li class="bk">Тут з’являться учні, які згорнули сторінку або перейшли в іншу вкладку.</li></ul><button class="snd" id="snd"></button></div><div class="kpis" id="kpis"></div>
-  <div class="bar"><label>Клас: <select id="cf"><option value="">усі</option></select></label>
-   <button id="csv">⬇ Завантажити CSV</button><button class="warn" id="reset">🗑 Очистити все</button></div>
+  <div class="bar"><button id="csv">⬇ Завантажити CSV</button><button class="warn" id="reset"></button><button class="warn" id="delcls" style="display:none">✕ Видалити клас</button></div>
   <div class="box"><table><thead><tr><th style="text-align:left">Учень</th><th>👀 Залишав<br>сторінку</th>${LV.map(l=>`<th>${l[1]}</th>`).join("")}<th>✍️ Зошит</th><th>Помилки</th><th>Зірки</th><th>Поведінка<br>🔊 шум · 😊 чемність</th><th>Оцінка</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
   <div class="box" id="refl" style="margin-top:14px;padding:14px 16px;display:none"></div><div class="legend"><span><span class="lv s3">★★★</span> без помилок</span><span><span class="lv s2">★★</span> 1–2 помилки</span><span><span class="lv s1">★</span> 3+ помилки</span><span><span class="lv cur">▶</span> зараз тут: 📖 читає · ✍️ пише в зошит · 🧩 завдання</span><span><span class="dot on"></span>онлайн (до 1 хв)</span><span>👀 скільки разів учень згортав сторінку чи переходив в іншу вкладку/застосунок (наведіть — час кожного разу)</span><span>🔊 −1 / 😊 +1 — бали за поведінку, оцінка лишається в межах 1–12; ↶ скасувати останню зміну</span></div></div><div id="toast"></div>`;
-  document.getElementById("cf").onchange=e=>{CLS=e.target.value; render();};
+  const add=()=>{ const i=document.getElementById("ncls"), v=i.value.trim(); if(!v)return; post("/api/teacher/class",{name:v}).then(r=>r.json()).then(j=>{ if(j.error)toast(j.error); else { i.value=""; setMeta(j); pick(v); } }); };
+  document.getElementById("addc").onclick=add; document.getElementById("ncls").addEventListener("keydown",e=>{ if(e.key==="Enter")add(); });
+  document.getElementById("delcls").onclick=()=>post("/api/teacher/class",{name:CLS,remove:true}).then(r=>r.json()).then(j=>{ if(j.error)toast(j.error); else { setMeta(j); pick(""); } });
   document.getElementById("csv").onclick=csv;
   const sb=document.getElementById("snd"), sl=()=>{sb.textContent=SOUND?"🔊 Звук увімк.":"🔇 Звук вимк.";}; sl();
   sb.onclick=()=>{ SOUND=!SOUND; try{localStorage.setItem("tsound",SOUND?"1":"0")}catch(e){} sl(); if(SOUND)beep(); };
   renderAlerts();
-  document.getElementById("reset").onclick=()=>{ if(armed!=="reset"){armed="reset"; document.getElementById("reset").textContent="⚠ Точно очистити? Натисніть ще раз"; setTimeout(()=>{armed=null; const b=document.getElementById("reset"); if(b)b.textContent="🗑 Очистити все";},3000); return;}
-    armed=null; post("/api/teacher/reset",{}).then(()=>{ document.getElementById("reset").textContent="🗑 Очистити все"; }); };
+  document.getElementById("reset").onclick=()=>{ if(armed!=="reset"){armed="reset"; document.getElementById("reset").textContent="⚠ Точно очистити? Натисніть ще раз"; setTimeout(()=>{armed=null; resetLabel();},3000); return;}
+    armed=null; post("/api/teacher/reset",{cls:CLS}).then(()=>resetLabel()); };
 }
-function setLesson(l){ if(!l)return; LESSON=l; if(l.now)SKEW=Date.now()-l.now; }
+function resetLabel(){ const b=document.getElementById("reset"); if(b)b.textContent=CLS?`🗑 Очистити клас ${CLS}`:"🗑 Очистити всі класи"; }
+function setMeta(m){ if(!m||!m.classes)return; META={classes:m.classes,lessons:m.lessons||{}}; if(m.now)SKEW=Date.now()-m.now;
+  if(CLS&&!META.classes.includes(CLS)&&!Object.values(ST).some(s=>s.cls===CLS))CLS="";
+  if(!CLS&&META.classes.length===1)CLS=META.classes[0]; LESSON=LS(CLS); }
+function pick(c){ CLS=c; try{localStorage.setItem("tcls",c)}catch(e){} LESSON=LS(CLS); renderCtl(); render(); renderAlerts(); }
+function renderTabs(){
+  const t=document.getElementById("tabs"); if(!t)return; const now=Date.now();
+  const known=[...META.classes, ...[...new Set(Object.values(ST).map(s=>s.cls))].filter(c=>c&&!META.classes.includes(c))];
+  const cnt=c=>{ const a=Object.values(ST).filter(s=>s.cls===c); return [a.length, a.filter(s=>now-s.lastSeen<60000&&s.phase!=="left").length, a.filter(s=>s.awayNow&&LS(c).state==="running").length]; };
+  t.innerHTML=known.map(c=>{ const [n,on,aw]=cnt(c); const known2=META.classes.includes(c);
+    return `<button class="tab ${c===CLS?"on":""}" data-c="${esc(c)}">${known2?ICON[LS(c).state]:"❔"} <b>${esc(c)}</b><small>${n} учн.${on?` · ${on} онлайн`:""}</small>${aw?`<i class="tb-aw">👀 ${aw}</i>`:""}</button>`; }).join("")
+    +`<button class="tab all ${CLS===""?"on":""}" data-c="">📊 <b>Усі класи</b><small>${Object.keys(ST).length} учн.</small></button>`;
+  t.querySelectorAll(".tab").forEach(b=>b.onclick=()=>pick(b.dataset.c));
+  const h=document.getElementById("hcls"); if(h)h.textContent=CLS?"· "+CLS:"· усі класи";
+  resetLabel(); const dc=document.getElementById("delcls"); if(dc)dc.style.display=CLS&&!Object.values(ST).some(s=>s.cls===CLS)?"":"none";
+}
 function elapsed(){ const L=LESSON; if(!L.startedAt)return 0; const now=Date.now()-SKEW;
   const end=L.state==="stopped"?L.stoppedAt:L.state==="paused"?L.pausedAt:now; return Math.max(0,end-L.startedAt-(L.pausedMs||0)); }
 function mmss(ms){ const t=Math.floor(ms/1000); return Math.floor(t/60)+":"+String(t%60).padStart(2,"0"); }
 let stopArmed=false;
 function renderCtl(){
-  const c=document.getElementById("ctl"); if(!c)return; const st=LESSON.state;
+  const c=document.getElementById("ctl"); if(!c)return; LESSON=LS(CLS);
+  if(!CLS){ c.className="ctl"; c.innerHTML=`<div class="st">📊 Огляд усіх класів<small>Щоб почати, поставити на паузу чи завершити урок, оберіть вкладку свого класу вгорі</small></div>`; return; }
+  if(!META.classes.includes(CLS)){ c.className="ctl"; c.innerHTML=`<div class="st">❔ Класу «${esc(CLS)}» немає у списку<small>Ці учні ввели клас вручну. Додайте такий клас або видаліть їхні записи.</small></div>`; return; }
+  const st=LESSON.state;
   const label={waiting:["⏳ Урок ще не розпочато","Учні можуть вводити імена, але завдань не бачать"],running:["🟢 Урок іде","Учні виконують завдання"],paused:["⏸ Пауза","У всіх учнів екран закритий — нічого не видно"],stopped:["🏁 Урок завершено","Учні бачать свій результат, відповіді більше не приймаються"]}[st];
   const btn={waiting:`<button class="cb go" data-a="start">▶ Почати урок</button>`,
     running:`<button class="cb pa" data-a="pause">⏸ Пауза</button><button class="cb sp" data-a="stop">⏹ Завершити</button>`,
     paused:`<button class="cb go" data-a="resume">▶ Продовжити</button><button class="cb sp" data-a="stop">⏹ Завершити</button>`,
     stopped:`<button class="cb go" data-a="start">↻ Почати знову</button>`}[st];
   c.className="ctl "+st;
-  c.innerHTML=`<div class="st">${label[0]}<small>${label[1]}</small></div><div class="tm" id="tm" title="Час уроку без пауз">${LESSON.startedAt?mmss(elapsed()):""}</div>${btn}`;
+  c.innerHTML=`<div class="st">${label[0]} · ${esc(CLS)}<small>${label[1]}</small></div><div class="tm" id="tm" title="Час уроку без пауз">${LESSON.startedAt?mmss(elapsed()):""}</div>${btn}`;
   c.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>{
     const a=b.dataset.a;
     if(a==="stop"&&!stopArmed){ stopArmed=true; b.textContent="⚠ Точно завершити?"; setTimeout(()=>{stopArmed=false; renderCtl();},3000); return; }
-    stopArmed=false; post("/api/teacher/lesson",{action:a}).then(r=>r.json()).then(j=>{ if(j.lesson){setLesson(j.lesson); renderCtl();} if(j.error)toast(j.error); }).catch(()=>toast("Немає зв’язку з сервером"));
+    stopArmed=false; post("/api/teacher/lesson",{cls:CLS,action:a}).then(r=>r.json()).then(j=>{ if(j.lessons){setMeta(j); renderCtl(); renderTabs();} if(j.error)toast(j.error); }).catch(()=>toast("Немає зв’язку з сервером"));
   });
 }
-setInterval(()=>{ const t=document.getElementById("tm"); if(t&&LESSON.startedAt)t.textContent=mmss(elapsed()); },1000);
+setInterval(()=>{ LESSON=LS(CLS); const t=document.getElementById("tm"); if(t&&LESSON.startedAt)t.textContent=mmss(elapsed()); },1000);
 document.addEventListener("keydown",e=>{ if(e.code==="Space"&&e.target===document.body&&document.getElementById("ctl")){ e.preventDefault();
-  const a=LESSON.state==="running"?"pause":LESSON.state==="paused"?"resume":null; if(a)post("/api/teacher/lesson",{action:a}); }});
+  if(!CLS)return; LESSON=LS(CLS); const a=LESSON.state==="running"?"pause":LESSON.state==="paused"?"resume":null; if(a)post("/api/teacher/lesson",{cls:CLS,action:a}); }});
 function post(u,b){ return fetch(u+"?pin="+encodeURIComponent(PIN),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); }
 function ago(t){ const s=Math.round((Date.now()-t)/1000); return s<60?"щойно":s<3600?Math.round(s/60)+" хв тому":new Date(t).toLocaleTimeString("uk-UA",{hour:"2-digit",minute:"2-digit"}); }
 function list(){ return Object.values(ST).filter(s=>!CLS||s.cls===CLS).sort((a,b)=>(a.cls||"").localeCompare(b.cls||"","uk")||a.name.localeCompare(b.name,"uk")); }
 function render(freshId){
   if(!document.getElementById("tb"))return;
-  const cf=document.getElementById("cf"), classes=[...new Set(Object.values(ST).map(s=>s.cls).filter(Boolean))].sort();
-  cf.innerHTML=`<option value="">усі</option>`+classes.map(c=>`<option ${c===CLS?"selected":""}>${esc(c)}</option>`).join("");
+  renderTabs();
   const L=list(), now=Date.now(), online=L.filter(s=>now-s.lastSeen<60000&&s.phase!=="left").length, done=L.filter(s=>s.done), gr=L.filter(s=>s.grade!=null), avg=gr.length?(gr.reduce((a,s)=>a+s.grade,0)/gr.length).toFixed(1).replace(".",","):"—";
   const lvDone=L.reduce((a,s)=>a+LV.filter(l=>s.stars&&s.stars[l[0]]).length,0), lvAll=L.length*LV.length;
-  document.getElementById("kpis").innerHTML=[[L.length,"учнів"],[online,"зараз онлайн"],[done.length,"завершили урок"],[avg,"середня оцінка"],[lvAll?Math.round(lvDone/lvAll*100)+"%":"—","рівнів пройдено"],[L.filter(s=>s.awayNow&&LESSON.state==="running").length,"👀 зараз поза сторінкою"]].map(([v,t])=>`<div class="kpi"><b>${v}</b><span>${t}</span></div>`).join("");
+  document.getElementById("kpis").innerHTML=[[L.length,"учнів"],[online,"зараз онлайн"],[done.length,"завершили урок"],[avg,"середня оцінка"],[lvAll?Math.round(lvDone/lvAll*100)+"%":"—","рівнів пройдено"],[L.filter(s=>s.awayNow&&LS(s.cls).state==="running").length,"👀 зараз поза сторінкою"]].map(([v,t])=>`<div class="kpi"><b>${v}</b><span>${t}</span></div>`).join("");
   const R=L.filter(s=>s.reflect), rf=document.getElementById("refl");
   rf.style.display=R.length?"":"none";
   rf.innerHTML=`<b>💬 Підсумки учнів</b> <span style="color:var(--muted);font-size:14px">«Сьогодні я навчився(лася)…»</span>`+R.map(s=>`<p style="margin:8px 0 0"><b>${esc(s.name)}:</b> ${esc(s.reflect)}</p>`).join("");
@@ -175,7 +206,7 @@ function render(freshId){
     const minusOff=done?g<=1:adj<=-11, plusOff=done?g>=12:adj>=11;
     const hist=(s.log||[]).slice(-8).map(e=>(e.d>0?"😊 +1 ":"🔊 −1 ")+new Date(e.t).toLocaleTimeString("uk-UA",{hour:"2-digit",minute:"2-digit"})).join("\n");
     const beh=`<td><span class="beh"><button class="bb minus" data-adj="-1" data-id="${esc(s.id)}" ${minusOff?"disabled":""} title="Шумить: −1 бал">🔊−1</button><span class="adj ${adj>0?"p":adj<0?"m":"z"}" title="${esc(hist||"змін ще не було")}">${adj>0?"+"+adj:adj<0?"−"+(-adj):"0"}</span><button class="bb plus" data-adj="1" data-id="${esc(s.id)}" ${plusOff?"disabled":""} title="Чемний: +1 бал">😊+1</button>${(s.log||[]).length?`<button class="bb u" data-undo="${esc(s.id)}" title="Скасувати останню зміну">↶</button>`:""}</span></td>`;
-    const awn=!!(s.awayNow&&LESSON.state==="running"), aw=s.away||0;
+    const awn=!!(s.awayNow&&LS(s.cls).state==="running"), aw=s.away||0;
     const awt=(s.awayLog||[]).map(e=>hhmm(e.t)+(e.ms==null?" — ще не повернувся":" — "+sec(e.ms))).join("\n");
     const awCell=`<td title="${esc(awt||"жодного разу")}">${awn?`<span class="aw now">👀 ${aw} · зараз!</span>`:aw?`<span class="aw ${aw>=3?"r":"y"}">👀 ${aw}<small>${sec(s.awayMs)}</small></span>`:`<span class="aw z">0</span>`}</td>`;
     return `<tr class="${s.id===freshId?"fresh":""}${awn?" away":""}"><td class="nm"><span class="dot ${on?"on":""}"></span>${esc(s.name)}<small>${esc(s.cls||"")}${s.phase==="left"?" · вийшов":""} · ${ago(s.lastSeen)}</small></td>${awCell}${cells}${nbCell}<td>${mist}</td><td>${s.total||0}/21</td>${beh}<td class="gr ${gc}">${g==null?"—":g}${s.forced?`<small title="Урок зупинено до завершення: оцінка за набрані зірки">за фактом · ${s.total||0}/21</small>`:""}${done&&adj?`<small>за урок ${s.base}</small>`:""}</td><td><button class="x" data-del="${esc(s.id)}" title="Видалити запис">✕</button></td></tr>`;
@@ -190,11 +221,13 @@ function beep(){ try{ actx=actx||new (window.AudioContext||window.webkitAudioCon
   o.type="sine"; o.frequency.value=880; g.gain.setValueAtTime(0.0001,actx.currentTime); g.gain.exponentialRampToValueAtTime(0.25,actx.currentTime+0.02); g.gain.exponentialRampToValueAtTime(0.0001,actx.currentTime+0.35);
   o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime+0.4); }catch(e){} }
 function onAlert(a){
-  ALERTS.unshift(a); ALERTS=ALERTS.slice(0,40); renderAlerts();
+  ALERTS.unshift(a); ALERTS=ALERTS.slice(0,80); renderAlerts(); renderTabs();
+  if(CLS&&a.cls!==CLS)return; // кожен учитель бачить сповіщення лише свого класу
   if(a.ev==="leave"){ toast(`⚠ ${a.name}${a.cls?" ("+a.cls+")":""} залишив(ла) сторінку — ${a.away}-й раз`); if(SOUND)beep(); }
 }
-function renderAlerts(){ const ul=document.getElementById("al"); if(!ul||!ALERTS.length)return;
-  ul.innerHTML=ALERTS.map(a=>a.ev==="leave"?`<li class="lv"><time>${hhmm(a.t)}</time>👀 ${esc(a.name)}${a.cls?" · "+esc(a.cls):""} — залишив(ла) сторінку (${a.away}-й раз)</li>`
+function renderAlerts(){ const ul=document.getElementById("al"); if(!ul)return; const A=ALERTS.filter(a=>!CLS||a.cls===CLS);
+  if(!A.length){ ul.innerHTML=`<li class="bk">Тут з’являться учні${CLS?" "+esc(CLS):""}, які згорнули сторінку або перейшли в іншу вкладку.</li>`; return; }
+  ul.innerHTML=A.map(a=>a.ev==="leave"?`<li class="lv"><time>${hhmm(a.t)}</time>👀 ${esc(a.name)}${a.cls?" · "+esc(a.cls):""} — залишив(ла) сторінку (${a.away}-й раз)</li>`
     :`<li class="bk"><time>${hhmm(a.t)}</time>↩ ${esc(a.name)} повернувся(лася) через ${sec(a.ms)}</li>`).join(""); }
 function toast(m){ const t=document.getElementById("toast"); if(!t)return; t.textContent=m; t.classList.add("on"); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove("on"),m.startsWith("⚠")?4000:1800); }
 function adjust(b){ post("/api/teacher/adjust",b).then(r=>r.json().then(j=>{ if(!r.ok)toast(j.error||"Не вдалося"); else toast(j.grade!=null?"Оцінка тепер: "+j.grade:"Збережено: "+(j.adj>0?"+":"")+j.adj+" — врахується, коли учень завершить урок"); })).catch(()=>toast("Немає зв’язку з сервером")); }
@@ -203,7 +236,7 @@ function csv(){
   const rows=[["Учень","Клас",...LV.map(l=>"Рівень "+l[1]),"Зошит (з 9)","Помилки","Зірки","Оцінка за завдання","Бали за поведінку","Підсумкова оцінка","Завершено","Підсумок учня","Оцінка за фактом (урок зупинено)","Залишав сторінку (разів)","Поза сторінкою (с)"]];
   list().forEach(s=>rows.push([s.name,s.cls,...LV.map(l=>(s.stars&&s.stars[l[0]])||""),Object.keys(s.nb||{}).length,LV.reduce((a,l)=>a+((s.mistakes&&s.mistakes[l[0]])||0),0),s.total||0,s.base==null?"":s.base,s.adj||0,s.grade==null?"":s.grade,s.finishedAt?new Date(s.finishedAt).toLocaleString("uk-UA"):"",s.reflect||"",s.forced?"так":"",s.away||0,Math.round((s.awayMs||0)/1000)]));
   const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob(["﻿"+rows.map(r=>r.map(q).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}));
-  a.download="typohrafika-8-klas-otsinky.csv"; a.click();
+  a.download="typohrafika-"+(CLS||"usi-klasy").replace(/[^\wА-Яа-яІіЇїЄєҐґ-]/g,"")+"-otsinky.csv"; a.click();
 }
 setInterval(()=>render(),15000);
 if(PIN)start(); else login();

@@ -2,6 +2,7 @@
 // Без сторонніх бібліотек: потрібен лише Node.js 18+.
 // Запуск:  node server.js        (порт 3000, PIN учителя 1234)
 //          PORT=8080 TEACHER_PIN=5678 node server.js
+//          CLASSES="8-А,8-Б" node server.js   (класи, які одразу з'являться у вчителя)
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -14,14 +15,22 @@ const DATA_DIR = path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'progress.json');
 const PUBLIC = path.join(__dirname, 'public');
 const LEVELS = ['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7'];
+const START_CLASSES = String(process.env.CLASSES || '8-А,8-Б').split(',').map(c => c.trim()).filter(Boolean);
 
 // ---------- зберігання в JSON ----------
 fs.mkdirSync(DATA_DIR, { recursive: true });
 let db = { students: {} };
 try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); if (!db.students) db.students = {}; }
 catch (e) { if (e.code !== 'ENOENT') console.error('Не вдалося прочитати progress.json:', e.message); }
-// Стан уроку: waiting (ще не почали) → running ⇄ paused → stopped
-if (!db.lesson) db.lesson = { state: 'waiting' };
+// Кожен клас має власний урок: waiting (ще не почали) → running ⇄ paused → stopped.
+// Два вчителі можуть одночасно вести уроки в різних класах.
+if (!Array.isArray(db.classes)) db.classes = START_CLASSES.slice();
+if (!db.lessons) db.lessons = {};
+delete db.lesson;
+function lessonOf(cls) {
+  if (!db.classes.includes(cls)) return { state: 'waiting' };
+  return db.lessons[cls] || (db.lessons[cls] = { state: 'waiting' });
+}
 
 let saveTimer = null;
 function saveSoon() {
@@ -96,9 +105,9 @@ function broadcast(event, data) {
   for (const res of clients) res.write(msg);
 }
 const studentClients = new Set();
-function lessonInfo() { return { ...db.lesson, now: Date.now() }; }
-function broadcastLesson() {
-  const msg = `event: lesson\ndata: ${JSON.stringify(lessonInfo())}\n\n`;
+function meta() { const lessons = {}; for (const c of db.classes) lessons[c] = lessonOf(c); return { classes: db.classes, lessons, now: Date.now() }; }
+function broadcastMeta() {
+  const msg = `event: meta\ndata: ${JSON.stringify(meta())}\n\n`;
   for (const res of clients) res.write(msg);
   for (const res of studentClients) res.write(msg);
 }
@@ -124,21 +133,22 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
-    if (req.method === 'GET' && p === '/api/ping') return send(res, 200, { ok: true, lesson: lessonInfo() });
+    if (req.method === 'GET' && p === '/api/ping') return send(res, 200, { ok: true, ...meta() });
     if (req.method === 'GET' && p === '/api/stream') // учні слухають команди вчителя (пауза тощо)
-      return sse(req, res, studentClients, `event: lesson\ndata: ${JSON.stringify(lessonInfo())}\n\n`);
+      return sse(req, res, studentClients, `event: meta\ndata: ${JSON.stringify(meta())}\n\n`);
 
     if (req.method === 'POST' && p === '/api/progress') {
       const body = await readBody(req);
       const id = clean(body.id, 40);
       if (!/^[a-z0-9-]{6,40}$/i.test(id)) return send(res, 400, { error: 'bad id' });
       const prev = db.students[id];
-      // Під час паузи, після завершення і до початку результати не змінюються
-      if (prev && db.lesson.state !== 'running') {
+      const st = lessonOf(clean(body.cls, 12) || (prev && prev.cls) || '').state;
+      // Під час паузи, після завершення і до початку уроку в класі учня результати не змінюються
+      if (prev && st !== 'running') {
         prev.lastSeen = Date.now(); broadcast('student', prev);
         return send(res, 200, { ok: true, grade: prev.grade, base: prev.base, adj: prev.adj || 0, frozen: true });
       }
-      if (!prev && db.lesson.state !== 'running') { body.stars = {}; body.mistakes = {}; body.nb = {}; }
+      if (!prev && st !== 'running') { body.stars = {}; body.mistakes = {}; body.nb = {}; }
       const s = sanitize(body, prev);
       db.students[id] = s; saveSoon();
       broadcast('student', s);
@@ -151,7 +161,7 @@ const server = http.createServer(async (req, res) => {
       if (!s) return send(res, 200, { ok: true });
       const now = Date.now();
       s.away = s.away || 0; s.awayMs = s.awayMs || 0; s.awayLog = s.awayLog || [];
-      if (body.ev === 'leave' && !s.awayNow && db.lesson.state === 'running') {
+      if (body.ev === 'leave' && !s.awayNow && lessonOf(s.cls).state === 'running') {
         s.away++; s.awayNow = true; s.awaySince = now;
         s.awayLog.push({ t: now, ms: null }); if (s.awayLog.length > 30) s.awayLog.shift();
         broadcast('alert', { id: s.id, name: s.name, cls: s.cls, ev: 'leave', away: s.away, t: now });
@@ -175,16 +185,31 @@ const server = http.createServer(async (req, res) => {
     // ---- учительські маршрути (потрібен PIN) ----
     if (p.startsWith('/api/teacher/')) {
       if (!teacherOk(req, url)) return send(res, 401, { error: 'Невірний PIN' });
-      if (req.method === 'GET' && p === '/api/teacher/students') return send(res, 200, { students: Object.values(db.students), lesson: lessonInfo(), now: Date.now() });
+      if (req.method === 'GET' && p === '/api/teacher/students') return send(res, 200, { students: Object.values(db.students), ...meta() });
       if (req.method === 'GET' && p === '/api/teacher/stream')
-        return sse(req, res, clients, `event: all\ndata: ${JSON.stringify(Object.values(db.students))}\n\nevent: lesson\ndata: ${JSON.stringify(lessonInfo())}\n\n`);
+        return sse(req, res, clients, `event: all\ndata: ${JSON.stringify(Object.values(db.students))}\n\nevent: meta\ndata: ${JSON.stringify(meta())}\n\n`);
+      if (req.method === 'POST' && p === '/api/teacher/class') { // додати / видалити клас
+        const body = await readBody(req); const name = clean(body.name, 12);
+        if (!name) return send(res, 400, { error: 'Вкажіть назву класу' });
+        if (body.remove) {
+          if (Object.values(db.students).some(s => s.cls === name)) return send(res, 409, { error: 'У класі є учні — спершу очистіть його' });
+          db.classes = db.classes.filter(c => c !== name); delete db.lessons[name];
+        } else {
+          if (db.classes.includes(name)) return send(res, 409, { error: 'Такий клас уже є' });
+          if (db.classes.length >= 12) return send(res, 409, { error: 'Забагато класів' });
+          db.classes.push(name);
+        }
+        saveSoon(); broadcastMeta();
+        return send(res, 200, { ok: true, ...meta() });
+      }
       if (req.method === 'POST' && p === '/api/teacher/lesson') {
-        const body = await readBody(req); const L = db.lesson, now = Date.now();
-        const a = body.action;
+        const body = await readBody(req); const cls = clean(body.cls, 12), now = Date.now();
+        if (!db.classes.includes(cls)) return send(res, 404, { error: 'Невідомий клас' });
+        const L = lessonOf(cls), a = body.action, inCls = Object.values(db.students).filter(s => s.cls === cls);
         if (a === 'start' && (L.state === 'waiting' || L.state === 'stopped')) {
-          db.lesson = { state: 'running', startedAt: now, pausedMs: 0 };
+          db.lessons[cls] = { state: 'running', startedAt: now, pausedMs: 0 };
           // урок відкрито знову — оцінки «за фактом» знімаються, поки учні не закінчать або урок знову не зупинять
-          for (const s of Object.values(db.students)) if (s.forced) { s.forced = false; s.base = null; regrade(s); broadcast('student', s); }
+          for (const s of inCls) if (s.forced) { s.forced = false; s.base = null; regrade(s); broadcast('student', s); }
         }
         else if (a === 'pause' && L.state === 'running') { L.state = 'paused'; L.pausedAt = now; }
         else if (a === 'resume' && L.state === 'paused') { L.pausedMs = (L.pausedMs || 0) + (now - L.pausedAt); L.pausedAt = null; L.state = 'running'; }
@@ -192,14 +217,14 @@ const server = http.createServer(async (req, res) => {
           if (L.state === 'paused') { L.pausedMs = (L.pausedMs || 0) + (now - L.pausedAt); L.pausedAt = null; }
           L.state = 'stopped'; L.stoppedAt = now;
           // Урок зупинено: усі, хто не завершив, отримують фактичну оцінку за набрані зірки
-          for (const s of Object.values(db.students)) if (s.base == null) {
+          for (const s of inCls) if (s.base == null) {
             s.base = Math.max(1, Math.min(12, Math.round((s.total || 0) * 12 / (LEVELS.length * 3))));
             s.forced = true; regrade(s); broadcast('student', s);
           }
         }
-        else return send(res, 409, { error: 'Зараз ця дія недоступна', lesson: lessonInfo() });
-        saveSoon(); broadcastLesson();
-        return send(res, 200, { ok: true, lesson: lessonInfo() });
+        else return send(res, 409, { error: 'Зараз ця дія недоступна', ...meta() });
+        saveSoon(); broadcastMeta();
+        return send(res, 200, { ok: true, ...meta() });
       }
       if (req.method === 'POST' && p === '/api/teacher/delete') {
         const body = await readBody(req); const id = clean(body.id, 40);
@@ -230,7 +255,12 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && p === '/api/teacher/reset') {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         try { fs.copyFileSync(DATA_FILE, path.join(DATA_DIR, `progress-${stamp}.json`)); } catch (e) {}
-        db = { students: {}, lesson: { state: 'waiting' } }; saveSoon(); broadcast('all', []); broadcastLesson();
+        const body = await readBody(req); const cls = clean(body.cls, 12);
+        if (cls) { // очистити лише один клас
+          for (const [id, s] of Object.entries(db.students)) if (s.cls === cls) delete db.students[id];
+          db.lessons[cls] = { state: 'waiting' };
+        } else { db.students = {}; db.lessons = {}; }
+        saveSoon(); broadcast('all', Object.values(db.students)); broadcastMeta();
         return send(res, 200, { ok: true });
       }
       return send(res, 404, { error: 'not found' });
