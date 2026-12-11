@@ -59,6 +59,7 @@ function sanitize(body, prev) {
   const total = LEVELS.reduce((a, l) => a + (s.stars[l] || 0), 0);
   s.total = total;
   s.base = s.done ? Math.max(1, Math.min(12, Math.round(total * 12 / (LEVELS.length * 3)))) : null;
+  s.forced = false;
   regrade(s);
   if (s.done && !s.finishedAt) s.finishedAt = Date.now();
   if (!s.done) s.finishedAt = null;
@@ -180,12 +181,21 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && p === '/api/teacher/lesson') {
         const body = await readBody(req); const L = db.lesson, now = Date.now();
         const a = body.action;
-        if (a === 'start' && (L.state === 'waiting' || L.state === 'stopped')) db.lesson = { state: 'running', startedAt: now, pausedMs: 0 };
+        if (a === 'start' && (L.state === 'waiting' || L.state === 'stopped')) {
+          db.lesson = { state: 'running', startedAt: now, pausedMs: 0 };
+          // урок відкрито знову — оцінки «за фактом» знімаються, поки учні не закінчать або урок знову не зупинять
+          for (const s of Object.values(db.students)) if (s.forced) { s.forced = false; s.base = null; regrade(s); broadcast('student', s); }
+        }
         else if (a === 'pause' && L.state === 'running') { L.state = 'paused'; L.pausedAt = now; }
         else if (a === 'resume' && L.state === 'paused') { L.pausedMs = (L.pausedMs || 0) + (now - L.pausedAt); L.pausedAt = null; L.state = 'running'; }
         else if (a === 'stop' && (L.state === 'running' || L.state === 'paused')) {
           if (L.state === 'paused') { L.pausedMs = (L.pausedMs || 0) + (now - L.pausedAt); L.pausedAt = null; }
           L.state = 'stopped'; L.stoppedAt = now;
+          // Урок зупинено: усі, хто не завершив, отримують фактичну оцінку за набрані зірки
+          for (const s of Object.values(db.students)) if (s.base == null) {
+            s.base = Math.max(1, Math.min(12, Math.round((s.total || 0) * 12 / (LEVELS.length * 3))));
+            s.forced = true; regrade(s); broadcast('student', s);
+          }
         }
         else return send(res, 409, { error: 'Зараз ця дія недоступна', lesson: lessonInfo() });
         saveSoon(); broadcastLesson();

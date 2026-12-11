@@ -157,7 +157,7 @@ function render(freshId){
   if(!document.getElementById("tb"))return;
   const cf=document.getElementById("cf"), classes=[...new Set(Object.values(ST).map(s=>s.cls).filter(Boolean))].sort();
   cf.innerHTML=`<option value="">усі</option>`+classes.map(c=>`<option ${c===CLS?"selected":""}>${esc(c)}</option>`).join("");
-  const L=list(), now=Date.now(), online=L.filter(s=>now-s.lastSeen<60000&&s.phase!=="left").length, done=L.filter(s=>s.done), avg=done.length?(done.reduce((a,s)=>a+s.grade,0)/done.length).toFixed(1).replace(".",","):"—";
+  const L=list(), now=Date.now(), online=L.filter(s=>now-s.lastSeen<60000&&s.phase!=="left").length, done=L.filter(s=>s.done), gr=L.filter(s=>s.grade!=null), avg=gr.length?(gr.reduce((a,s)=>a+s.grade,0)/gr.length).toFixed(1).replace(".",","):"—";
   const lvDone=L.reduce((a,s)=>a+LV.filter(l=>s.stars&&s.stars[l[0]]).length,0), lvAll=L.length*LV.length;
   document.getElementById("kpis").innerHTML=[[L.length,"учнів"],[online,"зараз онлайн"],[done.length,"завершили урок"],[avg,"середня оцінка"],[lvAll?Math.round(lvDone/lvAll*100)+"%":"—","рівнів пройдено"],[L.filter(s=>s.awayNow&&LESSON.state==="running").length,"👀 зараз поза сторінкою"]].map(([v,t])=>`<div class="kpi"><b>${v}</b><span>${t}</span></div>`).join("");
   const R=L.filter(s=>s.reflect), rf=document.getElementById("refl");
@@ -178,7 +178,7 @@ function render(freshId){
     const awn=!!(s.awayNow&&LESSON.state==="running"), aw=s.away||0;
     const awt=(s.awayLog||[]).map(e=>hhmm(e.t)+(e.ms==null?" — ще не повернувся":" — "+sec(e.ms))).join("\n");
     const awCell=`<td title="${esc(awt||"жодного разу")}">${awn?`<span class="aw now">👀 ${aw} · зараз!</span>`:aw?`<span class="aw ${aw>=3?"r":"y"}">👀 ${aw}<small>${sec(s.awayMs)}</small></span>`:`<span class="aw z">0</span>`}</td>`;
-    return `<tr class="${s.id===freshId?"fresh":""}${awn?" away":""}"><td class="nm"><span class="dot ${on?"on":""}"></span>${esc(s.name)}<small>${esc(s.cls||"")}${s.phase==="left"?" · вийшов":""} · ${ago(s.lastSeen)}</small></td>${awCell}${cells}${nbCell}<td>${mist}</td><td>${s.total||0}/21</td>${beh}<td class="gr ${gc}">${g==null?"—":g}${done&&adj?`<small>за урок ${s.base}</small>`:""}</td><td><button class="x" data-del="${esc(s.id)}" title="Видалити запис">✕</button></td></tr>`;
+    return `<tr class="${s.id===freshId?"fresh":""}${awn?" away":""}"><td class="nm"><span class="dot ${on?"on":""}"></span>${esc(s.name)}<small>${esc(s.cls||"")}${s.phase==="left"?" · вийшов":""} · ${ago(s.lastSeen)}</small></td>${awCell}${cells}${nbCell}<td>${mist}</td><td>${s.total||0}/21</td>${beh}<td class="gr ${gc}">${g==null?"—":g}${s.forced?`<small title="Урок зупинено до завершення: оцінка за набрані зірки">за фактом · ${s.total||0}/21</small>`:""}${done&&adj?`<small>за урок ${s.base}</small>`:""}</td><td><button class="x" data-del="${esc(s.id)}" title="Видалити запис">✕</button></td></tr>`;
   }).join("");
   tb.querySelectorAll("[data-adj]").forEach(b=>b.onclick=()=>adjust({id:b.dataset.id,delta:+b.dataset.adj}));
   tb.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>adjust({id:b.dataset.undo,undo:true}));
@@ -200,8 +200,8 @@ function toast(m){ const t=document.getElementById("toast"); if(!t)return; t.tex
 function adjust(b){ post("/api/teacher/adjust",b).then(r=>r.json().then(j=>{ if(!r.ok)toast(j.error||"Не вдалося"); else toast(j.grade!=null?"Оцінка тепер: "+j.grade:"Збережено: "+(j.adj>0?"+":"")+j.adj+" — врахується, коли учень завершить урок"); })).catch(()=>toast("Немає зв’язку з сервером")); }
 function csv(){
   const q=v=>'"'+String(v==null?"":v).replace(/"/g,'""')+'"';
-  const rows=[["Учень","Клас",...LV.map(l=>"Рівень "+l[1]),"Зошит (з 9)","Помилки","Зірки","Оцінка за завдання","Бали за поведінку","Підсумкова оцінка","Завершено","Підсумок учня","Залишав сторінку (разів)","Поза сторінкою (с)"]];
-  list().forEach(s=>rows.push([s.name,s.cls,...LV.map(l=>(s.stars&&s.stars[l[0]])||""),Object.keys(s.nb||{}).length,LV.reduce((a,l)=>a+((s.mistakes&&s.mistakes[l[0]])||0),0),s.total||0,s.base==null?"":s.base,s.adj||0,s.grade==null?"":s.grade,s.finishedAt?new Date(s.finishedAt).toLocaleString("uk-UA"):"",s.reflect||"",s.away||0,Math.round((s.awayMs||0)/1000)]));
+  const rows=[["Учень","Клас",...LV.map(l=>"Рівень "+l[1]),"Зошит (з 9)","Помилки","Зірки","Оцінка за завдання","Бали за поведінку","Підсумкова оцінка","Завершено","Підсумок учня","Оцінка за фактом (урок зупинено)","Залишав сторінку (разів)","Поза сторінкою (с)"]];
+  list().forEach(s=>rows.push([s.name,s.cls,...LV.map(l=>(s.stars&&s.stars[l[0]])||""),Object.keys(s.nb||{}).length,LV.reduce((a,l)=>a+((s.mistakes&&s.mistakes[l[0]])||0),0),s.total||0,s.base==null?"":s.base,s.adj||0,s.grade==null?"":s.grade,s.finishedAt?new Date(s.finishedAt).toLocaleString("uk-UA"):"",s.reflect||"",s.forced?"так":"",s.away||0,Math.round((s.awayMs||0)/1000)]));
   const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob(["﻿"+rows.map(r=>r.map(q).join(";")).join("\n")],{type:"text/csv;charset=utf-8"}));
   a.download="typohrafika-8-klas-otsinky.csv"; a.click();
 }
